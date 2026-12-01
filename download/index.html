@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -494,13 +494,17 @@
 
 <script>
 async function loadMeta() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const r = await fetch("./meta.json", { cache: "no-store" });
+    const r = await fetch("./meta.json", { cache: "no-store", signal: controller.signal });
     if (!r.ok) return {};
     const j = await r.json();
     return (j && j.files) ? j.files : {};
   } catch (_) {
     return {};
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -516,7 +520,10 @@ function bytesToHuman(bytes) {
 function parseNginxTime(s) {
   // Nginx autoindex localtime formats like: "07-Apr-2026 20:12"
   const m = String(s || "").match(/^(\d{2})-([A-Za-z]{3})-(\d{4})/);
-  if (!m) return String(s || "");
+  if (!m) {
+    const timestamp = Date.parse(s);
+    return Number.isFinite(timestamp) ? new Date(timestamp).toISOString().slice(0, 10) : String(s || '');
+  }
   const [_, dd, mon, yyyy] = m;
   const map = { Jan:"01",Feb:"02",Mar:"03",Apr:"04",May:"05",Jun:"06",Jul:"07",Aug:"08",Sep:"09",Oct:"10",Nov:"11",Dec:"12" };
   const mm = map[mon] || "01";
@@ -667,11 +674,27 @@ function isExcluded(name) {
   return EXCLUDE.some(r => r.test(name));
 }
 
+async function loadFileIndex() {
+  // Prefer the live directory; retain the manifest for static-hosting compatibility.
+  for (const url of ['./files/', './files.json']) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!Array.isArray(data)) throw new Error('Invalid file list');
+      return data;
+    } catch (error) {
+      if (url === './files.json') throw new Error('文件列表暂时无法加载，请稍后刷新重试。');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+}
+
 async function loadFilesFromAutoindex() {
-  const meta = await loadMeta();
-  const r = await fetch("./files.json", { cache: "no-store" });
-  if (!r.ok) throw new Error(`files.json HTTP ${r.status}`);
-  const data = await r.json();
+  const [meta, data] = await Promise.all([loadMeta(), loadFileIndex()]);
 
   const items = (data || [])
     .filter(x => x && x.type === "file" && x.name && !isExcluded(x.name))
@@ -691,7 +714,7 @@ async function loadFilesFromAutoindex() {
         _mtime: String(x.mtime || x.time || "")
       };
     })
-    .sort((a, b) => (b._mtime.localeCompare(a._mtime) || a.name.localeCompare(b.name)));
+    .sort((a, b) => ((Date.parse(b._mtime) || 0) - (Date.parse(a._mtime) || 0) || a.name.localeCompare(b.name)));
 
   const total = items.reduce((s, it) => s + (it._bytes || 0), 0);
   document.querySelector("#stat-count span").textContent = items.length;
@@ -883,7 +906,7 @@ loadFilesFromAutoindex()
       <div id="status-msg">
         <div class="err">// SCAN FAILED</div>
         <div style="margin-top:10px;font-size:11px;letter-spacing:.06em;line-height:1.8;color:var(--muted)">
-          ${String(err && err.message || err)}
+          ${escapeHtml(err && err.message || err)}
         </div>
       </div>`;
   });

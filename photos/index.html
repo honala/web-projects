@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -655,21 +655,32 @@ function safeText(s) {
   return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
-async function loadMeta() {
+async function loadGalleryJson(url, optional = false) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    const r = await fetch('./meta.json?ts=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) return { version: 1, photos: {} };
-    const j = await r.json();
-    return j && typeof j === 'object' ? j : { version: 1, photos: {} };
-  } catch {
-    return { version: 1, photos: {} };
+    const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    if (optional && response.status === 404) return { version: 1, photos: {} };
+    if (!response.ok) throw new Error('暂时无法加载作品，请稍后重试。');
+    return await response.json();
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('加载超时，请检查网络后重试。');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
+async function loadMeta() {
+  const meta = await loadGalleryJson('./meta.json', true);
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    throw new Error('作品信息暂时无法读取，请稍后重试。');
+  }
+  return meta;
+}
+
 async function loadFilesFromAutoindex() {
-  const r = await fetch('./files/?ts=' + Date.now(), { cache: 'no-store' });
-  if (!r.ok) throw new Error('无法读取 /files/ 列表（Nginx autoindex JSON）');
-  const j = await r.json();
+  const j = await loadGalleryJson('./files/');
   if (!Array.isArray(j)) throw new Error('/files/ 返回格式异常');
   return j
     .filter(x => x && x.type === 'file' && isImage(x.name))
@@ -678,7 +689,7 @@ async function loadFilesFromAutoindex() {
       mtime: x.mtime || '',
       size: x.size || 0
     }))
-    .sort((a, b) => String(b.mtime).localeCompare(String(a.mtime)));
+    .sort((a, b) => ((Date.parse(b.mtime) || 0) - (Date.parse(a.mtime) || 0) || a.file.localeCompare(b.file)));
 }
 
 /** 仅展示未在 meta 中标记 hidden 的作品（管理员在后台隐藏） */
@@ -717,7 +728,7 @@ function renderGallery(items, meta) {
     card.className = 'card';
     card.innerHTML = `
       <div class="card-img-wrap">
-        <img src="${thumb}" data-full="${src}" alt="${safeText(title)}" loading="lazy"
+        <img src="${thumb}" data-full="${src}" alt="${safeText(title)}" loading="${idx < 2 ? 'eager' : 'lazy'}" decoding="async"
           onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src=this.dataset.full;return;}this.parentNode.innerHTML='<div class=\\'card-placeholder\\'>📷</div>'">
       </div>
       <div class="card-body">
@@ -1006,13 +1017,14 @@ async function refreshGallery() {
     const mm = String(t.getMinutes()).padStart(2, '0');
     toast(`已刷新 · ${visible.length} 张展示${hiddenN > 0 ? `（${hiddenN} 张已隐藏）` : ''}${delta > 0 ? ` · +${delta}` : ''} · ${hh}:${mm}`);
   } catch (e) {
-    gallery.innerHTML = `
+    // Keep already-loaded works visible during a temporary network failure.
+    if (!_items.length) gallery.innerHTML = `
       <div class="empty">
         <div class="empty-icon">⚠️</div>
         <h2>加载失败</h2>
         <p>${safeText(e && e.message ? e.message : 'Unknown error')}</p>
       </div>`;
-    toast('刷新失败：请检查上传服务/Nginx');
+    toast(_items.length ? '刷新失败，已保留当前作品，请稍后重试' : '加载失败，请稍后点击刷新重试');
   } finally {
     btnRefresh.disabled = false;
     if (refreshIco) refreshIco.classList.remove('spin');
